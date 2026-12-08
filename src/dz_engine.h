@@ -76,6 +76,7 @@ struct Svf
         ic1 = 2.0f * v1 - ic1; ic2 = 2.0f * v2 - ic2;
         lp = v2; bp = v1; hp = x - k * v1 - v2;
     }
+    inline float lp(float x) { float l, b, h; tick(x, l, b, h); return l; }
     void clear() { ic1 = ic2 = 0; }
 };
 
@@ -86,10 +87,16 @@ struct Sample
     double rate = 44100.0;
 };
 
+} // namespace dz
+#include "dz_slots.h"
+namespace dz {
+
 class Engine
 {
 public:
     std::atomic<const Sample*> shoutA{ nullptr }, shoutB{ nullptr };
+    std::atomic<const Sample*> fxSample{ nullptr }, impSample{ nullptr }, impRev{ nullptr };   // 1.1: DropZone_Samples
+    SlotKit kit;                                                                                   // 1.2: nine-slot sample kit
     std::atomic<int> progressOut{ 0 }, statusOut{ 0 };   // status: 0 stopped 1 waiting 2 armed 3 build 4 gap 5 drop
     std::atomic<float> barsToDrop{ 0 };
     std::atomic<bool> fireDone{ false };
@@ -108,7 +115,14 @@ public:
         {
             for (int i = 0; i < 4; ++i) comb_[c][i].b.assign((size_t)std::max(8, (int)((cl[i] + c * 23) * s)), 0.0f);
             for (int i = 0; i < 2; ++i) ap_[c][i].b.assign((size_t)std::max(8, (int)((al[i] + c * 23) * s)), 0.0f);
+            static const int tl[4] = { 2311, 2687, 2953, 3361 }, tal[2] = { 773, 557 };   // thunder: longer, darker
+            for (int i = 0; i < 4; ++i) thComb_[c][i].b.assign((size_t)std::max(8, (int)((tl[i] + c * 37) * s)), 0.0f);
+            for (int i = 0; i < 2; ++i) thAp_[c][i].b.assign((size_t)std::max(8, (int)((tal[i] + c * 37) * s)), 0.0f);
         }
+        rackL_.assign((size_t)n, 0.0f); rackR_.assign((size_t)n, 0.0f);
+        thPre_.assign((size_t)std::max(64, (int)(sr * 0.05)), 0.0f);
+        for (auto& ps : pshift_) ps.prepare(sr_);
+        kit.prepare(sr_);
         reset();
     }
 
@@ -124,6 +138,14 @@ public:
         for (auto& z : zap_) z.env = 0;
         arp_.env = 0; snare_.env = 0; impact_.env = 0; sub_.on = false; down_.on = false;
         gapG_ = buildG_ = duckG_ = 1.0f;
+        for (auto& ch : thComb_) for (auto& c : ch) { std::fill(c.b.begin(), c.b.end(), 0.0f); c.store = 0; c.i = 0; }
+        for (auto& ch : thAp_) for (auto& a : ch) { std::fill(a.b.begin(), a.b.end(), 0.0f); a.i = 0; }
+        std::fill(rackL_.begin(), rackL_.end(), 0.0f); std::fill(rackR_.begin(), rackR_.end(), 0.0f); std::fill(thPre_.begin(), thPre_.end(), 0.0f);
+        rwp_ = 0; thPreI_ = 0; thLow_[0] = thLow_[1] = 0;
+        fxP_.s = nullptr; impP_.s = nullptr; revP_.s = nullptr;
+        for (auto& ps : pshift_) ps.clear();
+        rptActive_ = false; glIdx_ = -1; gateG_ = 1.0f;
+        kit.reset();
     }
 
     void process(float* L, float* R, int n, const float* pv, double bpm, double ppq, bool playing)
@@ -132,7 +154,11 @@ public:
         blockCount.fetch_add(1);
         const Sample* sa = shoutA.load(); const Sample* sb = shoutB.load();
         for (auto& v : shout_) if (v.s && v.s != sa && v.s != sb) v.s = nullptr;   // sample swapped by the worker
+        { const Sample* fs = fxSample.load(); const Sample* is = impSample.load(); const Sample* ir = impRev.load();
+          if (fxP_.s && fxP_.s != fs) fxP_.s = nullptr; if (impP_.s && impP_.s != is) impP_.s = nullptr; if (revP_.s && revP_.s != ir) revP_.s = nullptr; }
+        kit.killStale();
         readParams(pv);
+        kit.read(pv);
         bpm = std::max(30.0, std::min(300.0, bpm));
         spb_ = sr_ * 60.0 / bpm;
         for (int off = 0; off < n; off += 32)
@@ -156,6 +182,11 @@ private:
         float arp; int arpChord; double arpStep; int arpOct, arpPat, arpWhere; float arpEcho;
         int sweep; float sweepAmt, sweepRes, duck, wash, thr; double thrLen;
         float stut; double stutLen; float stutPitch; float sw; int swWhere; double swStep; double tapeLen, gap;
+        float fxLvl; int fxMode; float fxPitch, fxRise, fxEcho;
+        int impSrc; float impLvl, impPitch, thunder, thSize, impEcho; double revLen;
+        float shep, shepSpeed, width;
+        int rampRegion, rampBus; bool fxOn[3]; float fxMix[3]; float gateSmooth;
+        float lane[3][3][kLanePts];
     } p_{};
     void readParams(const float* v)
     {
@@ -185,6 +216,20 @@ private:
         p.tapeLen = tapeBeats(I(kTape)); p.gap = gapBeats(I(kGap));
         // a gap can't eat the whole build
         p.gap = std::min(p.gap, p.BB * 0.5);
+        p.fxLvl = v[kFxLevel]; p.fxMode = I(kFxMode); p.fxPitch = v[kFxPitch]; p.fxRise = v[kFxRise]; p.fxEcho = v[kFxEcho];
+        p.impSrc = I(kImpSource); p.impLvl = v[kImpLevel]; p.impPitch = v[kImpPitch]; p.thunder = v[kThunder]; p.thSize = v[kThunderSize]; p.impEcho = v[kImpEcho];
+        p.revLen = revBeats(I(kRevIn));
+        p.shep = v[kShepLvl]; p.shepSpeed = v[kShepSpeed]; p.width = v[kWidth];
+        p.rampRegion = I(kRampRegion); p.rampBus = I(kRampBus);
+        p.fxOn[0] = v[kGateOn] >= 0.5f; p.fxOn[1] = v[kRepeatOn] >= 0.5f; p.fxOn[2] = v[kGlitchOn] >= 0.5f;
+        p.fxMix[0] = v[kGateMix]; p.fxMix[1] = v[kRepeatMix]; p.fxMix[2] = v[kGlitchMix]; p.gateSmooth = v[kGateSmooth];
+        for (int f = 0; f < 3; ++f) for (int l = 0; l < 3; ++l) for (int i = 0; i < kLanePts; ++i) p.lane[f][l][i] = v[kLaneBase + (f * 3 + l) * kLanePts + i];
+    }
+    float laneAt(int f, int l, float r) const
+    {
+        const float x = clampf(r, 0.0f, 1.0f) * (float)(kLanePts - 1);
+        const int i = std::min(kLanePts - 2, (int)x); const float fr = x - (float)i;
+        return p_.lane[f][l][i] + (p_.lane[f][l][i + 1] - p_.lane[f][l][i]) * fr;
     }
 
     // ------------------------------------------------------------------ voices
@@ -201,6 +246,37 @@ private:
     struct Arp { float env = 0, dec = 0.999f, ph = 0, inc = 0, pan = 0; };
 
     ShoutV shout_[4];
+    // 1.1 sample players
+    struct Player { const Sample* s = nullptr; double pos = 0, inc = 1, base = 1; float gain = 0, fade = 1, fadeStep = 0, fadeIn = 1, fadeInStep = 0; bool loop = false; };
+    Player fxP_, impP_, revP_;
+    // 1.1 delay-line pitch shifter (two crossfaded taps)
+    struct PitchShift
+    {
+        std::vector<float> L, R; int mask = 0; int64_t w = 0; float ph = 0, win = 1200;
+        void prepare(float sr) { int n = 1; while (n < (int)(sr * 0.1f)) n <<= 1; L.assign((size_t)n, 0.0f); R.assign((size_t)n, 0.0f); mask = n - 1; win = sr * 0.028f; }
+        void clear() { std::fill(L.begin(), L.end(), 0.0f); std::fill(R.begin(), R.end(), 0.0f); ph = 0; }
+        inline float tap(const std::vector<float>& b, float d) const
+        { const float pos = (float)(w - 1) - d; const float fl = std::floor(pos); const int64_t i = (int64_t)fl; const float fr = pos - fl; const float a = b[(size_t)(i & mask)], c = b[(size_t)((i + 1) & mask)]; return a + (c - a) * fr; }
+        inline void run(float& l, float& r, float ratio)
+        {
+            L[(size_t)(w & mask)] = l; R[(size_t)(w & mask)] = r; ++w;
+            if (std::fabs(ratio - 1.0f) < 0.002f) return;
+            ph += 1.0f - ratio; while (ph < 0) ph += win; while (ph >= win) ph -= win;
+            float d2 = ph + win * 0.5f; if (d2 >= win) d2 -= win;
+            const float g1 = 1.0f - std::fabs(2.0f * ph / win - 1.0f), g2 = 1.0f - g1;
+            l = tap(L, ph + 2.0f) * g1 + tap(L, d2 + 2.0f) * g2; r = tap(R, ph + 2.0f) * g1 + tap(R, d2 + 2.0f) * g2;
+        }
+    };
+    PitchShift pshift_[2];   // 0 = glitch, 1 = gate
+    std::vector<float> rackL_, rackR_; int64_t rwp_ = 0;
+    bool rptActive_ = false; int64_t rptAnchor_ = 0; double rptE_ = 0, rptPh_ = 0;
+    int64_t glIdx_ = -1, glStart_ = 0; double glE_ = 0, glLen_ = 1; int glAct_ = 0; float glHold_[2] = { 0, 0 }; int glCnt_ = 0;
+    float gateG_ = 1.0f;
+    // rack values for the current chunk
+    bool rackOn_ = false; float rk_[3][3] = { { 0 } };
+    // thunder reverb + endless riser
+    Comb thComb_[2][4]; Allp thAp_[2][2]; std::vector<float> thPre_; int thPreI_ = 0; float thLow_[2] = { 0, 0 };
+    double shepPos_ = 0;
     Snare snare_;
     Impact impact_;
     Sub sub_;
@@ -238,6 +314,108 @@ private:
         return a + (b - a) * fr;
     }
     static inline bool grid(double u0, double u1, double s) { return std::floor(u1 / s) > std::floor(u0 / s); }
+    static inline float wrap01f(float x) { return x - std::floor(x); }
+    float shepPh_[6] = { 0, 0.1f, 0.2f, 0.3f, 0.4f, 0.5f };
+
+    // one sample from a WAV player (linear interpolation, fades, optional loop)
+    inline bool play(Player& v, float& l, float& r)
+    {
+        if (!v.s) return false;
+        const Sample& smp = *v.s;
+        const size_t N = smp.L.size();
+        size_t k = (size_t)v.pos;
+        if (k + 1 >= N) { if (v.loop && N > 2) { v.pos = std::fmod(v.pos, (double)(N - 1)); k = (size_t)v.pos; } else { v.s = nullptr; return false; } }
+        const float fr = (float)(v.pos - (double)k);
+        if (v.fadeInStep > 0) { v.fadeIn += v.fadeInStep; if (v.fadeIn >= 1.0f) { v.fadeIn = 1.0f; v.fadeInStep = 0; } }
+        const float g = v.gain * v.fade * v.fadeIn * v.fadeIn;
+        l = (smp.L[k] + (smp.L[k + 1] - smp.L[k]) * fr) * g; r = (smp.R[k] + (smp.R[k + 1] - smp.R[k]) * fr) * g;
+        v.pos += v.inc;
+        if (v.fadeStep > 0) { v.fade -= v.fadeStep; if (v.fade <= 0) v.s = nullptr; }
+        return true;
+    }
+
+    // Ramp rack: Repeat -> Glitch -> Gate, each driven by its drawn Volume / Intensity / Pitch lanes.
+    inline void rackRun(float& l, float& r, double beat, bool on)
+    {
+        rackL_[(size_t)(rwp_ & hmask_)] = l; rackR_[(size_t)(rwp_ & hmask_)] = r;
+        if (on)
+        {
+            const Pv& p = p_;
+            auto st = [](float lane) { return std::pow(2.0f, (lane - 0.5f) * 24.0f / 12.0f); };   // pitch lane: -12..+12 st
+            // REPEAT: beat repeats, slice from Intensity, varispeed from Pitch
+            if (p.fxOn[1])
+            {
+                const float in = rk_[1][1];
+                if (in > 0.02f)
+                {
+                    static const double sl[5] = { 0.5, 0.25, 0.125, 0.0625, 0.03125 };
+                    if (!rptActive_) { rptActive_ = true; rptAnchor_ = rwp_; rptE_ = 0; rptPh_ = 0; }
+                    const double Lc = std::max(64.0, sl[std::min(4, (int)std::lround(in * 4.0f))] * spb_);
+                    float wl = l, wr = r;
+                    if (rptE_ >= Lc)
+                    {
+                        const double rd = (double)rptAnchor_ + rptPh_;
+                        const float env = (float)std::min(1.0, std::min(rptPh_ / 64.0, (Lc - rptPh_) / 64.0));
+                        wl = hist(rackL_, rd) * env; wr = hist(rackR_, rd) * env;
+                        rptPh_ += st(rk_[1][2]); while (rptPh_ >= Lc) rptPh_ -= Lc;
+                    }
+                    rptE_ += 1;
+                    const float vol = rk_[1][0] * 1.25f, m = p.fxMix[1];
+                    l += (wl * vol - l) * m; r += (wr * vol - r) * m;
+                }
+                else rptActive_ = false;
+            }
+            // GLITCH: per-1/16 reverse / roll / drop-outs + bit crush, Pitch shifts
+            if (p.fxOn[2])
+            {
+                const float in = rk_[2][1];
+                if (in > 0.02f)
+                {
+                    const int64_t idx = (int64_t)std::floor(beat / 0.25 + 1e-9);
+                    if (idx != glIdx_)
+                    {
+                        glIdx_ = idx; glStart_ = rwp_; glE_ = 0; glLen_ = 0.25 * spb_;
+                        uint32_t h = (uint32_t)idx * 0x9E3779B1u ^ (p.seed * 7919u + 5u); h ^= h >> 16; h *= 0x85EBCA6Bu; h ^= h >> 13;
+                        glAct_ = (float)(h & 0xffff) / 65536.0f < in * 0.75f ? 1 + (int)((h >> 16) % 3u) : 0;
+                    }
+                    float wl = l, wr = r;
+                    if (glAct_ == 1) { const double rd = (double)glStart_ - 1.0 - glE_; wl = hist(rackL_, rd); wr = hist(rackR_, rd); }
+                    else if (glAct_ == 2) { const double rd = (double)glStart_ - glLen_ + std::fmod(glE_, std::max(32.0, glLen_ * 0.5)); wl = hist(rackL_, rd); wr = hist(rackR_, rd); }
+                    else if (glAct_ == 3) { wl = 0; wr = 0; }
+                    if (glAct_) { const float env = (float)clampf((float)std::min(glE_ / 48.0, (glLen_ - glE_) / 48.0), 0.0f, 1.0f); wl = wl * env + l * (1.0f - env) * (glAct_ == 3 ? 0.0f : 1.0f); wr = wr * env + r * (1.0f - env) * (glAct_ == 3 ? 0.0f : 1.0f); }
+                    glE_ += 1;
+                    const float steps = std::pow(2.0f, 15.0f - in * 11.0f); const int hold = 1 + (int)(in * in * 12.0f);
+                    if (++glCnt_ >= hold) { glCnt_ = 0; glHold_[0] = std::round(wl * steps) / steps; glHold_[1] = std::round(wr * steps) / steps; }
+                    wl = glHold_[0]; wr = glHold_[1];
+                    pshift_[0].run(wl, wr, st(rk_[2][2]));
+                    const float vol = rk_[2][0] * 1.25f, m = p.fxMix[2];
+                    l += (wl * vol - l) * m; r += (wr * vol - r) * m;
+                }
+            }
+            // GATE: rhythmic gate, rate from Intensity (1/4 .. 1/64), Pitch shifts
+            if (p.fxOn[0])
+            {
+                const float in = rk_[0][1];
+                float target = 1.0f;
+                if (in > 0.02f)
+                {
+                    static const double rb[5] = { 1.0, 0.5, 0.25, 0.125, 0.0625 };
+                    const double rate = rb[std::min(4, (int)std::lround(in * 4.0f))];
+                    const double ph = beat / rate - std::floor(beat / rate);
+                    target = ph < 0.5 ? 1.0f : 0.0f;
+                }
+                const float a = 1.0f - std::exp(-1.0f / ((0.0004f + p.gateSmooth * 0.012f) * sr_));
+                gateG_ += (target - gateG_) * a;
+                float wl = l, wr = r;
+                pshift_[1].run(wl, wr, st(rk_[0][2]));
+                const float vol = rk_[0][0] * 1.25f, m = p.fxMix[0];
+                const float g = (1.0f - m * (1.0f - gateG_)) * vol;
+                l = wl * g; r = wr * g;
+            }
+        }
+        else gateG_ = 1.0f;
+        ++rwp_;
+    }
 
     // ------------------------------------------------------------------ triggers
     void fireShout(const Sample* s, float lvl, float pitch)
@@ -261,7 +439,13 @@ private:
     void fireDrop()
     {
         const Pv& p = p_;
-        if (p.impact > 0)
+        if (p.impSrc != 0)
+        {
+            const Sample* is = impSample.load();
+            if (is && !is->L.empty() && p.impLvl > 0)
+            { impP_.s = is; impP_.pos = 0; impP_.inc = impP_.base = is->rate / sr_ * std::pow(2.0, p.impPitch / 12.0); impP_.gain = p.impLvl; impP_.fade = 1; impP_.fadeStep = 0; impP_.fadeIn = 1; impP_.fadeInStep = 0; impP_.loop = false; }
+        }
+        if (p.impact > 0 && p.impSrc != 1)
         {
             impact_.env = 1; impact_.dec = std::exp(-1.0f / ((0.3f * std::pow(10.0f, p.impDecay)) * sr_));
             impact_.nenv = 1; impact_.ndec = std::exp(-1.0f / (0.12f * sr_)); impact_.pitchEnv = 1;
@@ -378,8 +562,43 @@ private:
                 if (!arpIn) arpIdx_ = 0;
             }
         }
+        // 1.1 sample layer (riser/FX WAV) and the reversed impact lead-in
+        if (running && ub0 > -1e8)
+        {
+            const Sample* fs = fxSample.load();
+            if (fs && !fs->L.empty() && p.fxMode > 0 && p.fxLvl > 0 && !fxP_.s)
+            {
+                const double pr = std::pow(2.0, p.fxPitch / 12.0);
+                const double N = (double)fs->L.size();
+                const double avail = std::max(0.25, p.BB - G);
+                double startT = -p.BB, pos0 = 0, inc = fs->rate / sr_ * pr;
+                if (p.fxMode == 1)
+                {
+                    const double durB = N / inc / spb_;   // natural length in beats; it ends where the gap starts
+                    startT = -G - durB;
+                    if (startT < -p.BB) { pos0 = (-p.BB - startT) * spb_ * inc; startT = -p.BB; }
+                }
+                else if (p.fxMode == 2) inc = N / (avail * spb_) * pr;   // stretched (varispeed) to fill the build
+                if (ub0 < startT && startT <= ub1)
+                {
+                    fxP_.s = fs; fxP_.pos = pos0; fxP_.inc = fxP_.base = inc; fxP_.gain = p.fxLvl; fxP_.fade = 1; fxP_.fadeStep = 0;
+                    fxP_.fadeIn = 1; fxP_.fadeInStep = 0; fxP_.loop = p.fxMode == 3;
+                }
+            }
+            const Sample* rs = impRev.load();
+            if (rs && !rs->L.empty() && p.revLen > 0 && p.impSrc != 0 && !revP_.s && ub0 < -p.revLen && -p.revLen <= ub1)
+            {
+                const double inc = rs->rate / sr_ * std::pow(2.0, p.impPitch / 12.0);
+                const double N = (double)rs->L.size();
+                const double pos0 = std::max(0.0, N - p.revLen * spb_ * inc);
+                revP_.s = rs; revP_.pos = pos0; revP_.inc = revP_.base = inc; revP_.gain = p.impLvl; revP_.fade = 1; revP_.fadeStep = 0; revP_.loop = false;
+                revP_.fadeIn = 0; revP_.fadeInStep = (float)(1.0 / std::max(64.0, (N - pos0) / inc * 0.7));
+            }
+        }
+        bool dropNow = false;
         if (running && ub0 < 0.0 && ub1 >= 0.0 && ub0 >= -p.BB)
         {
+            dropNow = true;
             fireDrop(); postActive_ = true; postBeat_ = b0 - ub0; arpIdx_ = 0;
             if (p.trig == 1) { manualActive_ = false; }
         }
@@ -497,6 +716,49 @@ private:
             const float x = (float)((ub0 - (-G - p.swellLen)) / p.swellLen);
             swellAmp = p.swell * 0.35f * x * x * x;
         }
+        // 1.1: sample layer pitch rise + end at the gap
+        if (fxP_.s)
+        {
+            fxP_.inc = fxP_.base * std::pow(2.0, p.fxRise * prog / 12.0);
+            if (fxP_.fadeStep == 0 && (!inBuild || (G > 0 && ub0 >= -G))) fxP_.fadeStep = 1.0f / (0.012f * sr_);
+        }
+        // 1.2: sample kit events for this chunk
+        {
+            KitCtx kc;
+            kc.running = running; kc.inBuild = inBuild; kc.inGap = inGap; kc.drop = dropNow; kc.post = postActive_;
+            kc.ub0 = ub0; kc.ub1 = ub1; kc.up0 = up0; kc.up1 = up1; kc.BB = p.BB; kc.G = G; kc.spb = spb_; kc.b0 = b0; kc.db = db;
+            kc.prog = prog; kc.key = p.key; kc.scale = p.scale; kc.seed = p.seed;
+            kit.chunk(kc);
+        }
+        // 1.1: endless (Shepard) riser
+        float shepInc[6] = { 0 }, shepAmp[6] = { 0 };
+        float shepLvl = 0;
+        if (inBuild && p.shep > 0)
+        {
+            shepPos_ += (0.04 + 0.5 * p.shepSpeed) * db;
+            for (int k = 0; k < 6; ++k)
+            {
+                const double o = std::fmod(shepPos_ + k, 6.0);
+                shepInc[k] = (float)(32.0 * std::pow(2.0, o) / sr_);
+                shepAmp[k] = 0.5f - 0.5f * std::cos(2.0f * kPi * (float)o / 6.0f);
+            }
+            shepLvl = p.shep * 0.11f * (0.35f + 0.65f * prog);
+        }
+        // 1.1: ramp rack values for this chunk
+        rackOn_ = false;
+        if (inBuild && !inGap && (p.fxOn[0] || p.fxOn[1] || p.fxOn[2]))
+        {
+            const double RB = rampRegionBeats(p.rampRegion, std::max(0.25, p.BB - G));
+            const double start = -G - RB;
+            if (ub0 >= start)
+            {
+                const float r = (float)((ub0 - start) / RB);
+                for (int f = 0; f < 3; ++f) for (int l = 0; l < 3; ++l) rk_[f][l] = laneAt(f, l, r);
+                rackOn_ = true;
+            }
+        }
+        if (!rackOn_) rptActive_ = false;
+        const float thFb = 0.86f + 0.125f * p.thSize, thLowA = 1.0f - std::exp(-2.0f * kPi * 1800.0f / sr_);
         // impact boom pitch / sub glide / downlifter per chunk
         float boomInc = 0;
         if (impact_.env > 1e-4f) { boomInc = (38.0f + 150.0f * impact_.pitchEnv) / sr_; impact_.pitchEnv *= std::exp(-(float)m / (0.035f * sr_)); }
@@ -583,12 +845,14 @@ private:
                 sweepF_[0].tick(yl, lp, bp, hp); yl = (p.sweep == 1 ? hp : (p.sweep == 2 ? lp : bp * 1.4f)) * sweepComp_;
                 sweepF_[1].tick(yr, lp, bp, hp); yr = (p.sweep == 1 ? hp : (p.sweep == 2 ? lp : bp * 1.4f)) * sweepComp_;
             }
+            if (p.rampBus == 0) rackRun(yl, yr, b0 + (double)i / spb_, rackOn_);
             gapG_ += (gapT - gapG_) * sm; duckG_ += (duckT - duckG_) * sm; buildG_ += (buildT - buildG_) * sm;
             const float throwL = throwOn ? yl * p.thr : 0.0f, throwR = throwOn ? yr * p.thr : 0.0f;
             yl *= gapG_ * duckG_; yr *= gapG_ * duckG_;
             float outL = xl + (yl - xl) * p.mix, outR = xr + (yr - xr) * p.mix;
 
             // ---------------- generators
+            float thIn = 0;
             float gl = 0, gr = 0, echoIn = (throwL + throwR) * 0.5f * p.mix, vl = (xl + xr) * 0.5f * washSend * p.mix, vr = vl;
             const float bg = buildG_;
             if (noiseAmp > 0 && bg > 0)
@@ -632,7 +896,7 @@ private:
                 impact_.ph += boomInc; if (impact_.ph >= 1.0f) impact_.ph -= 1.0f;
                 impact_.lp += (rng_.bi() - impact_.lp) * impact_.lpA;
                 const float s = (softclip(fsin(impact_.ph) * 1.8f) * 0.5f * impact_.env + impact_.lp * 0.5f * impact_.nenv) * p.impact;
-                gl += s; gr += s; vl += s * 0.45f; vr += s * 0.45f;
+                gl += s; gr += s; vl += s * 0.45f; vr += s * 0.45f; thIn += s * p.thunder;
                 impact_.env *= impact_.dec; impact_.nenv *= impact_.ndec;
             }
             if (subAmp > 0)
@@ -681,6 +945,22 @@ private:
                 if (v.chopLeft > 0 && v.pos >= v.chopLen) { v.pos = 0; --v.chopLeft; }
                 if (v.fadeStep > 0) { v.fade -= v.fadeStep; if (v.fade <= 0) v.s = nullptr; }
             }
+            // 1.1 sample players
+            {
+                float pl, pr;
+                if (play(fxP_, pl, pr)) { gl += pl * bg; gr += pr * bg; echoIn += (pl + pr) * 0.5f * p.fxEcho; }
+                if (play(impP_, pl, pr)) { gl += pl; gr += pr; thIn += (pl + pr) * 0.5f * p.thunder; echoIn += (pl + pr) * 0.5f * p.impEcho; vl += pl * 0.2f; vr += pr * 0.2f; }
+                if (play(revP_, pl, pr)) { gl += pl; gr += pr; thIn += (pl + pr) * 0.25f * p.thunder; }
+            }
+            kit.tick(gl, gr, echoIn, vl, vr, thIn);
+            if (shepLvl > 0)
+            {
+                float o = 0;
+                for (int k = 0; k < 6; ++k) { shepPh_[k] += shepInc[k]; if (shepPh_[k] >= 1.0f) shepPh_[k] -= 1.0f; o += (fsin(shepPh_[k]) + 0.25f * fsin(wrap01f(shepPh_[k] * 2.0f))) * shepAmp[k]; }
+                gl += o * shepLvl * bg; gr += o * shepLvl * bg;
+            }
+            // width (mid/side on everything Drop Zone generates)
+            { const float mid = 0.5f * (gl + gr), side = 0.5f * (gl - gr) * (p.width * 2.0f); gl = mid + side; gr = mid - side; }
 
             // ---------------- echo (ping-pong)
             float el, er;
@@ -703,8 +983,19 @@ private:
                 for (int c = 0; c < 2; ++c) { rl = ap_[0][c].tick(rl); rr = ap_[1][c].tick(rr); }
             }
 
-            outL += gl * candy + eoL + rl * p.verbLvl * candy;
-            outR += gr * candy + eoR + rr * p.verbLvl * candy;
+            // thunder: long dark reverb with a pre-delay, for impacts
+            float tl = 0, tr = 0;
+            {
+                const float pre = thPre_[(size_t)thPreI_]; thPre_[(size_t)thPreI_] = thIn * 0.16f; if (++thPreI_ >= (int)thPre_.size()) thPreI_ = 0;
+                for (int c = 0; c < 4; ++c) { tl += thComb_[0][c].tick(pre, thFb, 0.18f); tr += thComb_[1][c].tick(pre, thFb, 0.18f); }
+                for (int c = 0; c < 2; ++c) { tl = thAp_[0][c].tick(tl); tr = thAp_[1][c].tick(tr); }
+                thLow_[0] += (tl - thLow_[0]) * thLowA; thLow_[1] += (tr - thLow_[1]) * thLowA;
+                tl = (tl * 0.3f + thLow_[0] * 0.5f) * 0.8f; tr = (tr * 0.3f + thLow_[1] * 0.5f) * 0.8f;   // darker, heavier
+            }
+            float ml = outL + gl * candy, mr = outR + gr * candy;
+            if (p.rampBus == 1) rackRun(ml, mr, b0 + (double)i / spb_, rackOn_);
+            outL = ml + eoL + rl * p.verbLvl * candy + tl * candy;
+            outR = mr + eoR + rr * p.verbLvl * candy + tr * candy;
             const float vol = p.vol * 2.0f;
             if (p.clip) { outL = safeclip(outL); outR = safeclip(outR); }
             L[i] = outL * vol; R[i] = outR * vol;

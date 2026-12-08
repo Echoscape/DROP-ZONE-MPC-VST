@@ -33,10 +33,12 @@ public:
     std::vector<ShoutFile> files;
     std::vector<std::string> roots;
 
+    // kind 0: shouts (DropZone_Shouts, Content/Shouts); kind 1: samples (DropZone_Samples, Content/Samples)
+    int kind = 0;
     void scan()
     {
         files.clear(); roots.clear();
-        for (const std::string& r : candidates()) if (isDir(r)) { roots.push_back(r); walk(r, "", 0); }
+        for (const std::string& r : candidates(kind)) if (isDir(r)) { roots.push_back(r); walk(r, "", 0); }
         std::sort(files.begin(), files.end(), [](const ShoutFile& a, const ShoutFile& b) { return lower(a.name) < lower(b.name); });
         files.erase(std::unique(files.begin(), files.end(), [](const ShoutFile& a, const ShoutFile& b) { return a.path == b.path; }), files.end());
         if (files.size() > 512) files.resize(512);
@@ -47,12 +49,12 @@ public:
         return std::max(0, std::min((int)files.size() - 1, (int)std::lround(norm * (float)(files.size() - 1))));
     }
     // Loads, mixes to stereo, trims to 6 s and normalises the peak to -1 dBFS.
-    static Sample* load(const std::string& path)
+    static Sample* load(const std::string& path, double maxSec = 6.0)
     {
         dsp::WavData w;
         if (!dsp::loadWav(path, w) || w.numFrames() < 16) return nullptr;
         Sample* s = new Sample();
-        const size_t n = std::min(w.numFrames(), (size_t)(w.sampleRate * 6.0));
+        const size_t n = std::min(w.numFrames(), (size_t)(w.sampleRate * maxSec));
         s->rate = w.sampleRate;
         s->L.assign(w.channels[0].begin(), w.channels[0].begin() + (long)n);
         s->R.assign(w.channels[w.numChannels() > 1 ? 1 : 0].begin(), w.channels[w.numChannels() > 1 ? 1 : 0].begin() + (long)n);
@@ -62,6 +64,13 @@ public:
         for (size_t i = 0; i < n; ++i) { s->L[i] *= k; s->R[i] *= k; }
         const size_t f = std::min<size_t>(n, 64);   // tiny fade-out so a cut file can't click
         for (size_t i = 0; i < f; ++i) { const float g = (float)i / (float)f; s->L[n - 1 - i] *= g; s->R[n - 1 - i] *= g; }
+        return s;
+    }
+    static Sample* reversed(const Sample* src)
+    {
+        if (!src) return nullptr;
+        Sample* s = new Sample(); s->rate = src->rate;
+        s->L.assign(src->L.rbegin(), src->L.rend()); s->R.assign(src->R.rbegin(), src->R.rend());
         return s;
     }
 
@@ -95,13 +104,15 @@ private:
         (void)dir; (void)prefix; (void)depth;
 #endif
     }
-    static std::vector<std::string> candidates()
+    static std::vector<std::string> candidates(int kind)
     {
         std::vector<std::string> c;
-        if (const char* env = std::getenv("DZ_SHOUT_PATH")) c.push_back(env);
-        c.push_back(mpc::contentPath("Shouts"));
+        if (const char* env = std::getenv(kind ? "DZ_SAMPLE_PATH" : "DZ_SHOUT_PATH")) c.push_back(env);
+        c.push_back(mpc::contentPath(kind ? "Samples" : "Shouts"));
+        const char* f1 = kind ? "/DropZone_Samples" : "/DropZone_Shouts";
+        const char* f2 = kind ? "/Drop Zone Samples" : "/Drop Zone Shouts";
         auto addDrive = [&](const std::string& d) {
-            c.push_back(d + "/DropZone_Shouts"); c.push_back(d + "/Drop Zone Shouts"); c.push_back(d + "/Samples/DropZone_Shouts"); };
+            c.push_back(d + f1); c.push_back(d + f2); c.push_back(d + "/Samples" + f1); };
         const std::string pf = mpc::pluginFolder();
         if (!pf.empty())
         {

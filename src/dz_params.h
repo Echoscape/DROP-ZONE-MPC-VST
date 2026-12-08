@@ -10,6 +10,11 @@
 
 #include "mpc_plugin.h"
 
+#include <cstdio>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -32,8 +37,59 @@ enum P {
     // ---- input FX
     kSweepType, kSweepAmt, kSweepRes, kDuck, kWash, kThrow, kThrowLen,
     kStutAmt, kStutLen, kStutPitch, kSwitchAmt, kSwitchWhere, kSwitchRate, kTape, kGap,
-    kNumParams
+    // ---- 1.1: sample layer (the user's WAVs in DropZone_Samples)
+    kFxSample, kFxLevel, kFxMode, kFxPitch, kFxRise, kFxEcho,
+    // ---- 1.1: impact designer
+    kImpSource, kImpSample, kImpLevel, kImpPitch, kThunder, kThunderSize, kImpEcho, kRevIn,
+    // ---- 1.1: endless riser + width
+    kShepLvl, kShepSpeed, kWidth,
+    // ---- 1.1: ramp FX rack (Gate, Repeat, Glitch) with drawn lanes
+    kRampRegion, kRampBus, kGateOn, kGateMix, kGateSmooth, kRepeatOn, kRepeatMix, kGlitchOn, kGlitchMix,
+    kShapeBase,                       // 9 shape pickers: fx * 3 + lane
+    kLaneBase = kShapeBase + 9,       // 9 lanes x 16 points: (fx * 3 + lane) * 16 + i
+    // ---- 1.2: nine-slot sample kit (see slotBase / the So* offsets below)
+    kSlotBase = kLaneBase + 9 * 16,
+    kNumParams = kSlotBase + 105
 };
+// slot ids
+enum Slot { sPerc1 = 0, sPerc2, sRiser1, sRiser2, sCandy1, sCandy2, sImp1, sImp2, sCym, kNumSlots };
+enum SlotRole { rPerc = 0, rRiser, rCandy, rHit };
+inline int slotRole(int s) { static const int r[9] = { 0, 0, 1, 1, 2, 2, 3, 3, 3 }; return r[s]; }
+inline int slotBase(int s) { static const int b[9] = { 0, 11, 22, 33, 44, 55, 66, 79, 92 }; return kSlotBase + b[s]; }
+inline const char* slotName(int s) { static const char* n[9] = { "Perc 1", "Perc 2", "Riser 1", "Riser 2", "Candy 1", "Candy 2", "Impact 1", "Impact 2", "Cymbal" }; return n[s]; }
+inline const char* slotFolder(int role, bool cym) { if (role == rHit) return cym ? "Cymbals" : "Impacts"; static const char* f[3] = { "Percussion", "Risers", "Candy" }; return f[role]; }
+// common offsets
+enum SlotOff { soSample = 0, soLevel, soMode, soLoopLen, soPitch, soEcho, soVerb, soX };
+// role extras (from soX): perc: start, density, rise, where | riser: density, swell, rise, bright
+// candy: rate, where, chance, spread | hit: lowpass, sub, drive, reverse in, offset, thunder
+inline double loopLenBeats(int c) { static const double v[6] = { 0, 1, 2, 4, 8, 16 }; return v[c < 0 ? 0 : (c > 5 ? 5 : c)]; }
+inline double hitOffsetBeats(int c) { static const double v[4] = { 0, 0.125, 0.25, 0.5 }; return v[c < 0 ? 0 : (c > 3 ? 3 : c)]; }
+inline double candyRateBeats(int c) { static const double v[5] = { 1.0, 0.5, 0.25, 1.0 / 3.0, 0.125 }; return v[c < 0 ? 0 : (c > 4 ? 4 : c)]; }
+constexpr int kLanePts = 16;
+inline const char* rampFxName(int f) { static const char* n[] = { "Gate", "Repeat", "Glitch" }; return n[f < 0 ? 0 : (f > 2 ? 2 : f)]; }
+inline const char* laneName(int l) { static const char* n[] = { "Vol", "Int", "Pitch" }; return n[l < 0 ? 0 : (l > 2 ? 2 : l)]; }
+inline double revBeats(int c) { static const double v[] = { 0, 0.5, 1, 2, 4 }; return v[c < 0 ? 0 : (c > 4 ? 4 : c)]; }
+inline double rampRegionBeats(int c, double build) { static const double v[] = { 1e9, 8, 4, 2 }; return std::min(build, v[c < 0 ? 0 : (c > 3 ? 3 : c)]); }
+// lane shape presets (index 0 = Custom: leave the points alone)
+inline float laneShape(int shape, int i, uint32_t seed)
+{
+    const float x = (float)i / (float)(kLanePts - 1);
+    switch (shape)
+    {
+        case 1: return x;
+        case 2: return 1.0f - x;
+        case 3: return x * x * x;
+        case 4: return (1.0f - x) * (1.0f - x) * (1.0f - x);
+        case 5: return x * x * (3.0f - 2.0f * x);
+        case 6: return 1.0f;
+        case 7: return 0.5f;
+        case 8: { const float q = (float)(i % 4) / 3.0f; return q; }
+        case 9: return (float)(i / 4) / 3.0f;
+        case 10: return 1.0f - std::fabs(2.0f * x - 1.0f);
+        case 11: { uint32_t h = (uint32_t)i * 2654435761u ^ (seed * 40503u + 7u); h ^= h >> 15; h *= 0x2c1b3c6du; h ^= h >> 12; return (float)(h & 1023) / 1023.0f; }
+        default: return 0.5f;
+    }
+}
 
 // choice tables (beats are quarter notes; the plugin assumes 4/4)
 inline double phraseBeats(int c) { static const double v[] = { 16, 32, 64, 128 }; return v[c < 0 ? 0 : (c > 3 ? 3 : c)]; }
@@ -139,6 +195,98 @@ inline void registerParams(mpc::Plugin& pl)
     add(choiceParam("switchrate", "Switch Rate", { "1/8", "1/16", "1/32" }, 1));
     add(choiceParam("tape", "Tape Stop", { "Off", "1/2 Beat", "1 Beat", "2 Beats" }, 0));
     add(choiceParam("gap", "Drop Gap", { "Off", "1/16", "1/8", "1/4", "1/2", "1 Bar" }, 3));
+    // ---- 1.1 sample layer
+    add(floatParam("fxsample", "FX Sample", 0, 1, 0));
+    lvl("fxlevel", "FX Sample Level", 0.6f);
+    add(choiceParam("fxmode", "FX Sample Mode", { "Off", "End at Drop", "Fit to Build", "Loop" }, 0));
+    add(intParam("fxpitch", "FX Sample Pitch", -24, 24, 0, "st"));
+    add(intParam("fxrise", "FX Sample Rise", 0, 24, 0, "st"));
+    lvl("fxecho", "FX Sample Echo", 0.15f);
+    // ---- 1.1 impact designer
+    add(choiceParam("impsource", "Impact Source", { "Synth", "Sample", "Both" }, 0));
+    add(floatParam("impsample", "Impact Sample", 0, 1, 0));
+    lvl("implevel", "Impact Sample Level", 0.8f);
+    add(intParam("imppitch", "Impact Sample Pitch", -24, 12, 0, "st"));
+    lvl("thunder", "Thunder", 0.25f);
+    lvl("thundersize", "Thunder Size", 0.7f);
+    lvl("impecho", "Impact Echo", 0.0f);
+    add(choiceParam("revin", "Reverse Lead-in", { "Off", "1/2 Beat", "1 Beat", "2 Beats", "1 Bar" }, 0));
+    // ---- 1.1 endless riser + width
+    lvl("shep", "Endless Riser", 0.0f);
+    lvl("shepspeed", "Endless Speed", 0.5f);
+    lvl("width", "Width", 0.5f);
+    // ---- 1.1 ramp rack
+    add(choiceParam("rampregion", "Ramp Region", { "Whole Build", "Last 2 Bars", "Last Bar", "Last 2 Beats" }, 0));
+    add(choiceParam("rampbus", "Ramp Bus", { "Track", "Track + Candy" }, 0));
+    add(boolParam("gateon", "Gate On", false));
+    lvl("gatemix", "Gate Mix", 1.0f);
+    lvl("gatesmooth", "Gate Smooth", 0.3f);
+    add(boolParam("repeaton", "Repeat On", false));
+    lvl("repeatmix", "Repeat Mix", 1.0f);
+    add(boolParam("glitchon", "Glitch On", false));
+    lvl("glitchmix", "Glitch Mix", 1.0f);
+    static const char* shapes[] = { "Custom", "Ramp Up", "Ramp Down", "Exp Up", "Exp Down", "S-Curve", "Max", "Middle", "Saw x4", "Steps x4", "Triangle", "Random" };
+    std::vector<std::string> sv(shapes, shapes + 12);
+    char id[48], nm[48];
+    for (int f = 0; f < 3; ++f)
+        for (int l = 0; l < 3; ++l)
+        {
+            std::snprintf(id, sizeof id, "shape%d%d", f, l); std::snprintf(nm, sizeof nm, "%s %s Shape", rampFxName(f), laneName(l));
+            add(choiceParam(id, nm, sv, 0));
+        }
+    for (int f = 0; f < 3; ++f)
+        for (int l = 0; l < 3; ++l)
+            for (int i = 0; i < kLanePts; ++i)
+            {
+                // defaults: volume flat at unity (0.8), intensity ramps up (glitch: exponential), pitch centred
+                float def = l == 0 ? 0.8f : (l == 2 ? 0.5f : laneShape(f == 2 ? 3 : 1, i, 0));
+                std::snprintf(id, sizeof id, "lane%d%d_%d", f, l, i); std::snprintf(nm, sizeof nm, "%s %s %d", rampFxName(f), laneName(l), i + 1);
+                add(floatParam(id, nm, 0, 1, def));
+            }
+    // ---- 1.2 sample kit: every slot starts at Level 0 (off) so older presets keep their sound
+    for (int sl = 0; sl < kNumSlots; ++sl)
+    {
+        const int role = slotRole(sl);
+        const char* sn = slotName(sl);
+        auto nm2 = [&](const char* what) { std::snprintf(nm, sizeof nm, "%s %s", sn, what); return std::string(nm); };
+        auto id2 = [&](const char* what) { std::snprintf(id, sizeof id, "sl%d%s", sl, what); return std::string(id); };
+        add(floatParam(id2("smp").c_str(), nm2("Sample").c_str(), 0, 1, 0));
+        add(floatParam(id2("lvl").c_str(), nm2("Level").c_str(), 0, 1, 0));
+        add(choiceParam(id2("mode").c_str(), nm2("Mode").c_str(), { "One-Shot", "Loop" }, 0));
+        add(choiceParam(id2("len").c_str(), nm2("Loop Len").c_str(), { "Auto", "1 Beat", "2 Beats", "1 Bar", "2 Bars", "4 Bars" }, 0));
+        add(intParam(id2("pitch").c_str(), nm2("Pitch").c_str(), -24, 24, 0, "st"));
+        add(floatParam(id2("echo").c_str(), nm2("Echo").c_str(), 0, 1, role == rHit ? 0.1f : 0.15f));
+        add(floatParam(id2("verb").c_str(), nm2("Verb").c_str(), 0, 1, role == rRiser ? 0.35f : 0.15f));
+        switch (role)
+        {
+            case rPerc:
+                add(choiceParam(id2("start").c_str(), nm2("Roll Start").c_str(), { "1/4", "1/8", "1/16" }, 1));
+                add(floatParam(id2("dens").c_str(), nm2("Density").c_str(), 0, 1, 0.75f));
+                add(intParam(id2("rise").c_str(), nm2("Rise").c_str(), 0, 24, 7, "st"));
+                add(choiceParam(id2("where").c_str(), nm2("Where").c_str(), { "Whole Build", "Last 2 Bars", "Last Bar", "Last 2 Beats" }, 2));
+                break;
+            case rRiser:
+                add(floatParam(id2("dens").c_str(), nm2("Density").c_str(), 0, 1, 0.3f));
+                add(floatParam(id2("swell").c_str(), nm2("Swell").c_str(), 0, 1, 0.5f));
+                add(intParam(id2("rise").c_str(), nm2("Rise").c_str(), 0, 24, 0, "st"));
+                add(floatParam(id2("bright").c_str(), nm2("Bright").c_str(), 0, 1, 0.0f));
+                break;
+            case rCandy:
+                add(choiceParam(id2("rate").c_str(), nm2("Rate").c_str(), { "1/4", "1/8", "1/16", "1/8T", "1/32" }, 1));
+                add(choiceParam(id2("where").c_str(), nm2("Where").c_str(), { "Last Bar", "Last 2 Beats", "Whole Build", "After Drop" }, 0));
+                add(floatParam(id2("chance").c_str(), nm2("Chance").c_str(), 0, 1, 0.7f));
+                add(intParam(id2("spread").c_str(), nm2("Spread").c_str(), 0, 12, 5, "st"));
+                break;
+            default:
+                add(floatParam(id2("lp").c_str(), nm2("Lowpass").c_str(), 0, 1, 1.0f));
+                add(floatParam(id2("sub").c_str(), nm2("Sub").c_str(), 0, 1, sl == sCym ? 0.0f : 0.3f));
+                add(floatParam(id2("drive").c_str(), nm2("Drive").c_str(), 0, 1, 0.1f));
+                add(choiceParam(id2("rev").c_str(), nm2("Reverse In").c_str(), { "Off", "1/2 Beat", "1 Beat", "2 Beats", "1 Bar" }, 0));
+                add(choiceParam(id2("off").c_str(), nm2("Offset").c_str(), { "On Drop", "+1/32", "+1/16", "+1/8" }, 0));
+                add(floatParam(id2("thunder").c_str(), nm2("Thunder").c_str(), 0, 1, sl == sCym ? 0.2f : 0.4f));
+                break;
+        }
+    }
 }
 
 } // namespace dz

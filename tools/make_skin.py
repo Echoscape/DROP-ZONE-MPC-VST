@@ -371,11 +371,10 @@ def tab_rise():
     cell_note(b, ["supersaw", "pitch climb", "in your key"])
     c = P4(2, "SNARE ROLL", AMBER, ["Snare Roll", "Roll Start", "Roll Pitch", None], ["LEVEL", "START", "PITCH UP", ""])
     cell_note(c, ["doubles speed", "at 1/2, 3/4", "and 7/8"])
-    d = P4(3, "REVERSE SWELL", UV, ["Reverse Swell", "Swell Length", "Hype", None], ["LEVEL", "LENGTH", "HYPE", ""])
-    cell_note(d, ["the suck-in", "right before", "the drop"])
+    d = P4(3, "SWELL + ENDLESS", UV, ["Reverse Swell", "Swell Length", "Endless Riser", "Endless Speed"], ["SWELL", "LENGTH", "ENDLESS", "SPEED"])
     return mk_page("RISE", 1, 0, "THE BUILD", "everything here rises over the BUILD bars", [a, b, c, d],
                    [["Noise Riser", "Noise Tone", "Riser Curve", "Hype"], ["Saw Riser", "Saw Range", "Saw Detune", "Key"],
-                    ["Snare Roll", "Roll Start", "Roll Pitch", "Build"], ["Reverse Swell", "Swell Length", "Hype", "Candy Level"]], 2)
+                    ["Snare Roll", "Roll Start", "Roll Pitch", "Build"], ["Reverse Swell", "Swell Length", "Endless Riser", "Endless Speed"]], 2)
 
 def tab_drop():
     a = P4(0, "IMPACT", MAG, ["Impact", "Impact Decay", "Impact Tone", None], ["LEVEL", "DECAY", "TONE", ""])
@@ -421,10 +420,10 @@ def tab_space():
     a = P4(0, "PING-PONG ECHO", CYAN, ["Echo Time", "Echo Feedback", "Echo Tone", "Echo Width"], ["TIME", "FEEDBACK", "TONE", "WIDTH"])
     b = P4(1, "REVERB", UV, ["Verb Size", "Verb Level", "Wash", None], ["SIZE", "LEVEL", "WASH (INPUT)", ""])
     c = P4(2, "ECHO SENDS", GREEN, ["Shout Echo", "Arp Echo", "Echo Throw", "Throw Length"], ["SHOUTS", "ARP", "THROW", "THROW LEN"])
-    d = P4(3, "OUTPUT", AMBER, ["Candy Level", "FX Mix", "Volume", None], ["CANDY", "FX MIX", "VOLUME", ""])
+    d = P4(3, "OUTPUT", AMBER, ["Candy Level", "FX Mix", "Volume", "Width"], ["CANDY", "FX MIX", "VOLUME", "WIDTH"])
     return mk_page("SPACE", 2, 1, "ECHO + REVERB", "throws send the track's last moment into the echo", [a, b, c, d],
                    [["Echo Time", "Echo Feedback", "Echo Tone", "Echo Width"], ["Verb Size", "Verb Level", "Wash", "Impact Decay"],
-                    ["Shout Echo", "Arp Echo", "Echo Throw", "Throw Length"], ["Candy Level", "FX Mix", "Volume", "Soft Clip"]], 6)
+                    ["Shout Echo", "Arp Echo", "Echo Throw", "Throw Length"], ["Candy Level", "FX Mix", "Volume", "Width"]], 6)
 
 def tab_sweep():
     a = P4(0, "FILTER SWEEP", GREEN, ["Sweep", "Sweep Amount", "Sweep Res", None], ["TYPE", "AMOUNT", "RESONANCE", ""])
@@ -449,6 +448,130 @@ def tab_chop():
                    [["Stutter", "Stutter Length", "Stutter Pitch", "Hype"], ["Switches", "Switch Where", "Switch Rate", "Seed"],
                     ["Tape Stop", "Drop Gap", "Build", "Phrase"], ["Build", "Phrase", "Trigger", "Hype"]], 8)
 
+
+# ================================================================ 1.1 pages
+def lane_bars(name, base, x, y, w, h, col, bipolar):
+    """16 drag-to-draw bars (ColourBar sliders) bound to consecutive parameters, built with repeats"""
+    bw = w // 16
+    if name not in DEFS:
+        DEFS[name] = comp_repeat([entry("bar", "Slider", O(("version", 2), ("sliderType", "ColourBar"), ("direction", "Vertical"), ("backgroundColour", "ff0c1410"),
+                                                           ("outlineColour", hx(tuple(c // 2 for c in col))), ("valueColour", hx(col)), ("isBipolar", bipolar), ("handleName", "Data")),
+                                        R(2, 0, bw - 4, h), focus="Yes", show="Hide", remap=[("Data", "Parameter {Increment:Base=%d}" % base)])], 16)
+    return entry(name, name, O(("version", 1), ("handleName", "Data")), R(x, y, bw * 16, h), focus="Children")
+
+LW3, LX3 = 404, [16, 438, 860]
+def tab_ramp(fx, fn, sub, seed):
+    fxn = ["Gate", "Repeat", "Glitch"][fx]
+    cols = [GREEN, CYAN, MAG]
+    what = ["VOLUME", "INTENSITY", "PITCH"]
+    hint = [["level of the effect over the ramp", "(80% = unity)"],
+            ["Gate: rate 1/4 .. 1/64", "Repeat: slice 1/8 .. 1/128", "Glitch: amount"][fx:fx + 1] + ["0 = effect off"],
+            ["-12 .. +12 semitones", "centre = no shift"]]
+    panels = []
+    for l in range(3):
+        pn = Panel(LX3[l], PY, LW3, PH, "%s %s" % (fxn.upper(), what[l]), cols[l])
+        base = IDX["%s %s 1" % (fxn, ["Vol", "Int", "Pitch"][l])]
+        pn.add(lane_bars("lane_%d_%d" % (fx, l), base, 10, 22, 384, 172, cols[l], l == 2))
+        pn.browse(10, 200, 200, 34, "%s %s Shape" % (fxn, ["Vol", "Int", "Pitch"][l]), "DRAW A SHAPE", 15)
+        for i, ln in enumerate(hint[l]): pn.add(text("h%d" % i, R(220, 210 + i * 16, 176, 16), ln, 10, DIM, "left verticallyCentred", fnt="Titillium Web"))
+        panels.append(pn)
+    c = Panel(16, 556, 1248, 64, "RAMP", cols[fx])
+    c.toggle(12, 12, 120, 40, "%s On" % fxn, "%s ON" % fxn.upper(), cols[fx])
+    c.browse(150, 4, 230, 34, "%s Mix" % fxn, "MIX", 15)
+    c.browse(400, 4, 260, 34, "Ramp Region", "RAMP REGION (ALL 3 FX)", 15)
+    c.browse(680, 4, 260, 34, "Ramp Bus", "APPLY TO (ALL 3 FX)", 15)
+    if fx == 0: c.browse(960, 4, 270, 34, "Gate Smooth", "EDGE SMOOTHING", 15)
+    else: c.add(text("ord", R(960, 14, 280, 30), "chain: repeat > glitch > gate", 12, DIM, "left verticallyCentred", fnt="Titillium Web"))
+    panels.append(c)
+    q = [["%s Vol Shape" % fxn, "%s Vol 1" % fxn, "%s Vol 9" % fxn, "%s Vol 16" % fxn],
+         ["%s Int Shape" % fxn, "%s Int 1" % fxn, "%s Int 9" % fxn, "%s Int 16" % fxn],
+         ["%s Pitch Shape" % fxn, "%s Pitch 1" % fxn, "%s Pitch 9" % fxn, "%s Pitch 16" % fxn],
+         ["%s On" % fxn, "%s Mix" % fxn, "Ramp Region", "Ramp Bus"]]
+    blurb = ["draw it: drag the bars, or pick a shape", "draw it: drag the bars, or pick a shape", "draw it: drag the bars, or pick a shape"][fx]
+    return mk_page(fxn.upper(), fn, sub, "RAMP FX: " + fxn.upper(), blurb, panels, q, seed)
+
+def tab_samples():
+    a = Panel(16, PY, 620, PH, "FX SAMPLE  (RISERS / SWEEPS / LOOPS)", GREEN)
+    a.browse(8, 12, 604, 40, "FX Sample", "SAMPLE", 18)
+    for i, (n, l) in enumerate([("FX Sample Level", "LEVEL"), ("FX Sample Mode", "MODE"), ("FX Sample Pitch", "PITCH"), ("FX Sample Rise", "RISE"), ("FX Sample Echo", "ECHO")]):
+        a.knob(12 + i * 120, 104, n, l, BIG)
+    a.add(text("fx1", R(14, 66, 600, 18), "end at drop: lands on the gap  ·  fit to build: stretched over the build  ·  loop: repeats", 11, DIM, "left verticallyCentred", fnt="Titillium Web"))
+    b = Panel(650, PY, 300, PH, "ENDLESS RISER", CYAN)
+    b.grid(["Endless Riser", "Endless Speed", "Width", "Candy Level"], ["LEVEL", "SPEED", "WIDTH", "CANDY"], cols=2, x0=(300 - 2 * BIG[0]) // 2, y0=18)
+    c = Panel(964, PY, 300, PH, "YOUR WAVS", AMBER)
+    c.toggle(14, 22, 272, 40, "Rescan", "RESCAN FOLDERS", AMBER)
+    for i, (ln, colr) in enumerate([("Samples (risers, FX, impacts):", WHITE), ("DropZone_Samples", AMBER), ("on the root of your drive", DIM),
+                                     ("Shouts:", WHITE), ("DropZone_Shouts", AMBER), ("sub-folders work (2 deep)", DIM), ("9 starter WAVs are built in", DIM)]):
+        c.add(text("w%d" % i, R(14, 76 + i * 24, 272, 20), ln, 12, colr, "left verticallyCentred", fnt="Titillium Web"))
+    return mk_page("SAMPLES", 0, 1, "SAMPLE LAYER", "your WAVs play over the build and follow the timeline", [a, b, c],
+                   [["FX Sample", "FX Sample Level", "FX Sample Mode", "FX Sample Rise"], ["Endless Riser", "Endless Speed", "Width", "Candy Level"],
+                    ["FX Sample Pitch", "FX Sample Echo", "Rescan", "Hype"], ["Build", "Phrase", "Drop Gap", "Volume"]], 9)
+
+def tab_impact():
+    a = Panel(16, PY, 620, PH, "IMPACT SAMPLE", MAG)
+    a.browse(8, 12, 604, 40, "Impact Sample", "SAMPLE", 18)
+    for i, (n, l) in enumerate([("Impact Source", "SOURCE"), ("Impact Sample Level", "LEVEL"), ("Impact Sample Pitch", "PITCH"), ("Reverse Lead-in", "REVERSE IN"), ("Impact Echo", "ECHO")]):
+        a.knob(12 + i * 120, 104, n, l, BIG)
+    a.add(text("im1", R(14, 66, 600, 18), "reverse in: the sample played backwards, sucking into the drop", 11, DIM, "left verticallyCentred", fnt="Titillium Web"))
+    b = Panel(650, PY, 300, PH, "THUNDER", AMBER)
+    b.grid(["Thunder", "Thunder Size", "Echo Time", "Echo Feedback"], ["THUNDER", "SIZE", "ECHO TIME", "FEEDBACK"], cols=2, x0=(300 - 2 * BIG[0]) // 2, y0=18)
+    c = Panel(964, PY, 300, PH, "SYNTH IMPACT", GREEN)
+    c.grid(["Impact", "Impact Decay", "Impact Tone", "Sub Drop"], ["LEVEL", "DECAY", "TONE", "SUB DROP"], cols=2, x0=(300 - 2 * BIG[0]) // 2, y0=18)
+    return mk_page("IMPACT", 2, 2, "IMPACT DESIGNER", "source: synth, your WAV, or both  ·  thunder = huge dark reverb", [a, b, c],
+                   [["Impact Sample", "Impact Source", "Impact Sample Level", "Impact Sample Pitch"], ["Thunder", "Thunder Size", "Impact Echo", "Reverse Lead-in"],
+                    ["Impact", "Impact Decay", "Impact Tone", "Sub Drop"], ["Echo Time", "Echo Feedback", "Drop Gap", "Volume"]], 10)
+
+
+# ================================================================ 1.2 sample-kit pages
+KIT_X = [16, 330, 644, 958]
+def kit_sound(col_i, slot, col):
+    pn = Panel(KIT_X[col_i], PY, 306, PH, slot.upper() + "  ·  SOUND", col)
+    pn.browse(8, 8, 290, 40, slot + " Sample", "WAV", 16)
+    for k, (n, l) in enumerate([("Level", "LEVEL"), ("Mode", "MODE"), ("Loop Len", "LOOP LEN"), ("Pitch", "PITCH"), ("Echo", "ECHO"), ("Verb", "VERB")]):
+        pn.knob(14 + (k % 3) * 98, 58 + (k // 3) * 100, slot + " " + n, l, SMALL)
+    return pn
+def kit_shape(col_i, slot, col, title, names, labels):
+    pn = Panel(KIT_X[col_i], PY, 306, PH, slot.upper() + "  ·  " + title, col)
+    if len(names) <= 4:
+        pn.grid([slot + " " + n for n in names], labels, cols=2, x0=(306 - 2 * BIG[0]) // 2, y0=18)
+    else:
+        for k, (n, l) in enumerate(zip(names, labels)):
+            pn.knob(14 + (k % 3) * 98, 18 + (k // 3) * 116, slot + " " + n, l, SMALL)
+    return pn
+def kit_q(slot, a, b):
+    return [[slot + " " + x for x in a], [slot + " " + x for x in b]]
+
+PERC_X = (["Roll Start", "Density", "Rise", "Where"], ["ROLL START", "DENSITY", "PITCH RISE", "WHERE"])
+RISER_X = (["Density", "Swell", "Rise", "Bright"], ["DENSITY", "SWELL", "PITCH RISE", "BRIGHT"])
+CANDY_X = (["Rate", "Where", "Chance", "Spread"], ["RATE", "WHERE", "CHANCE", "PITCH SPREAD"])
+HIT_X = (["Lowpass", "Sub", "Drive", "Reverse In", "Offset", "Thunder"], ["LOWPASS", "SUB", "DRIVE", "REVERSE IN", "OFFSET", "THUNDER"])
+
+def tab_kit2(tabname, fn, sub, title, blurb, slots, cols, extras, seed):
+    panels, q = [], []
+    for i, sl in enumerate(slots):
+        panels.append(kit_sound(2 * i, sl, cols[i]))
+        panels.append(kit_shape(2 * i + 1, sl, cols[i], extras[2], extras[0], extras[1]))
+        q += kit_q(sl, ["Sample", "Level", "Mode", "Pitch"], extras[0][:4])
+    return mk_page(tabname, fn, sub, title, blurb, panels, q, seed)
+
+def tab_perc(): return tab_kit2("PERC", 0, 1, "PERC ROLLS", "hits speed up into the drop", ["Perc 1", "Perc 2"], [AMBER, MAG], PERC_X + ("ROLL",), 14)
+def tab_risers(): return tab_kit2("RISERS", 0, 2, "RISER LAYERS", "one-shot ends at the gap  ·  loop = tempo-matched", ["Riser 1", "Riser 2"], [GREEN, CYAN], RISER_X + ("SWELL",), 15)
+def tab_earcandy(): return tab_kit2("EAR CANDY", 1, 3, "EAR CANDY SLOTS", "one-shots on the grid, in key  ·  loops gated", ["Candy 1", "Candy 2"], [CYAN, UV], CANDY_X + ("PATTERN",), 16)
+def tab_impacts():
+    panels, q = [], []
+    for i, (sl, col) in enumerate([("Impact 1", MAG), ("Impact 2", AMBER)]):
+        panels.append(kit_sound(2 * i, sl, col)); panels.append(kit_shape(2 * i + 1, sl, col, "FX", HIT_X[0], HIT_X[1]))
+        q += [[sl + " " + x for x in ["Sample", "Level", "Pitch", "Echo"]], [sl + " " + x for x in ["Lowpass", "Sub", "Drive", "Thunder"]]]
+    return mk_page("IMPACTS", 2, 2, "IMPACTS", "lowpass, sub-octave, drive, echo, verb, thunder", panels, q, 17)
+def tab_cymbal():
+    a = kit_sound(0, "Cymbal", WHITE if False else CYAN)
+    b = kit_shape(1, "Cymbal", CYAN, "FX", HIT_X[0], HIT_X[1])
+    c = P4(2, "THUNDER", AMBER, ["Thunder Size", "Thunder", "Echo Time", "Echo Feedback"], ["SIZE", "SYNTH SEND", "ECHO TIME", "FEEDBACK"])
+    d = P4(3, "SYNTH IMPACT", GREEN, ["Impact", "Impact Decay", "Impact Tone", "Sub Drop"], ["LEVEL", "DECAY", "TONE", "SUB DROP"])
+    return mk_page("CYMBAL", 2, 3, "CYMBAL + THUNDER", "drop = impact 1 + impact 2 + cymbal", [a, b, c, d],
+                   [["Cymbal Sample", "Cymbal Level", "Cymbal Pitch", "Cymbal Echo"], ["Cymbal Lowpass", "Cymbal Sub", "Cymbal Drive", "Cymbal Thunder"],
+                    ["Thunder Size", "Thunder", "Echo Time", "Echo Feedback"], ["Impact", "Impact Decay", "Impact Tone", "Sub Drop"]], 18)
+
 # ================================================================ main
 def main():
     for K in (66, 44):
@@ -457,12 +580,14 @@ def main():
     save(drop_lamp(), "drop_on.png")
     DEFS["knob overlay"] = overlay_knob()
     tabs, qmaps = [], []
-    for t, q in [tab_main(), tab_rise(), tab_drop(), tab_candy(), tab_shouts(), tab_space(), tab_sweep(), tab_chop()]:
+    for t, q in [tab_main(), tab_perc(), tab_risers(), tab_rise(), tab_drop(), tab_candy(), tab_earcandy(), tab_shouts(), tab_space(), tab_impacts(), tab_cymbal(),
+                 tab_sweep(), tab_chop(), tab_ramp(0, 3, 2, 11), tab_ramp(1, 3, 3, 12), tab_ramp(2, 3, 4, 13)]:
         tabs.append(t); qmaps.append(q)
     for (w, h, col) in sorted(PILLS):
         save(pill(True, w, h, col), "pill_%d_%d_%02x%02x%02x_on.png" % (w, h, col[0], col[1], col[2])); save(pill(False, w, h, col), "pill_%d_%d_off.png" % (w, h))
     repl = []
     for p in PARAMS:
+        if " Shape" not in p["name"] and False: pass
         if p["kind"] == "bool": repl.append(O(("key", "Parameter %d" % p["index"]), ("value", ["Off", "On"])))
         elif p["choices"]: repl.append(O(("key", "Parameter %d" % p["index"]), ("value", p["choices"])))
     defs = [O(("key", k), ("value", v)) for k, v in DEFS.items()]

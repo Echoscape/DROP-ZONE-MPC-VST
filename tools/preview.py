@@ -103,7 +103,7 @@ def draw(img, comp, ox, oy, remaps):
             if data.get("isBipolar"):
                 mid = Y + h / 2; top = Y + h * (1 - v)
                 d.rectangle([X + 1, min(mid, top), X + w - 1, max(mid, top)], fill=col)
-            else: d.rectangle([X + 1, Y + h * (1 - v), X + w - 1, Y + h - 1], fill=col)
+            elif v > 0.01: d.rectangle([X + 1, min(Y + h * (1 - v), Y + h - 1), X + w - 1, Y + h - 1], fill=col)
         elif typ == "Label":
             ts = data["textStyle"]; col = ts["colour"]; c = (int(col[2:4], 16), int(col[4:6], 16), int(col[6:], 16), int(col[:2], 16))
             if data["type"] == "Text": t = data["text"]

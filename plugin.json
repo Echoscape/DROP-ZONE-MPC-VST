@@ -1,7 +1,7 @@
 {
   "name": "Drop Zone",
   "manufacturer": "ECHOSCAPE",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "format": "vst2",
   "kind": "effect",
   "uid": "E6KK",
@@ -39,7 +39,7 @@
   ],
   "file32": "VST/drop-zone-arm32.so",
   "file64": "VST/drop-zone-arm64.so",
-  "description": "Drop Zone: an ear-candy fill and drop machine. Tempo-synced risers, snare rolls, filter sweeps, stutters, quick switches, drop gaps, echo throws, impacts, sub drops, laser zaps, chiptune arps and your own echoed vocal shouts.",
+  "description": "Drop Zone: an ear-candy fill and drop machine. Tempo-synced risers, snare rolls, sweeps, stutters, quick switches, drop gaps, echo throws, impacts, sub drops, laser zaps, chip arps, your own WAVs (risers + impacts with thunder reverb), echoed shouts, and drawable ramp Gate / Repeat / Glitch FX.",
   "author": "ECHOSCAPE",
   "url": "",
   "license": "MIT"
