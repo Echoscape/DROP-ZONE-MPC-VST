@@ -1,0 +1,46 @@
+{
+  "name": "Drop Zone",
+  "manufacturer": "ECHOSCAPE",
+  "version": "1.0.0",
+  "format": "vst2",
+  "kind": "effect",
+  "uid": "E6KK",
+  "numInputs": 2,
+  "numOutputs": 2,
+  "category": "Effect",
+  "shortName": "Drop Zone",
+  "knobs": [
+    {
+      "parameter": 3,
+      "label": "Hype"
+    },
+    {
+      "parameter": 2,
+      "label": "Candy"
+    },
+    {
+      "parameter": 1,
+      "label": "FX Mix"
+    }
+  ],
+  "shiftKnobs": [
+    {
+      "parameter": 6,
+      "label": "Build"
+    },
+    {
+      "parameter": 5,
+      "label": "Phrase"
+    },
+    {
+      "parameter": 0,
+      "label": "Volume"
+    }
+  ],
+  "file32": "VST/drop-zone-arm32.so",
+  "file64": "VST/drop-zone-arm64.so",
+  "description": "Drop Zone: an ear-candy fill and drop machine. Tempo-synced risers, snare rolls, filter sweeps, stutters, quick switches, drop gaps, echo throws, impacts, sub drops, laser zaps, chiptune arps and your own echoed vocal shouts.",
+  "author": "ECHOSCAPE",
+  "url": "",
+  "license": "MIT"
+}
