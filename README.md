@@ -6,8 +6,17 @@
 
 ## Download
 
-Download **[`drop-zone-1.2.0-mpc.zip`](https://github.com/Echoscape/Drop-Zone-MPC/raw/main/download/drop-zone-1.2.0-mpc.zip)** (also in the [`download`](download/) folder). Unzip it and copy the
-`ECHOSCAPE - VST - Drop Zone` folder into **VST2 Plugins** on your MPC drive.
+### Drop Zone 1.2.0: one zip per platform
+
+| File | For |
+|---|---|
+| [Drop-Zone-1.2.0-MPC-Gen1.zip](releases/Drop-Zone-1.2.0-MPC-Gen1.zip) | MPC standalone, 32-bit models (Live, Live II, One, X, Key 61, Force) |
+| [Drop-Zone-1.2.0-MPC-Gen2.zip](releases/Drop-Zone-1.2.0-MPC-Gen2.zip) | MPC standalone, 64-bit models (Live 3, One gen2 and newer) |
+| [Drop-Zone-1.2.0-Windows-VST3.zip](releases/Drop-Zone-1.2.0-Windows-VST3.zip) | Windows 64-bit DAWs, VST3 |
+| [Drop-Zone-1.2.0-Windows-CLAP.zip](releases/Drop-Zone-1.2.0-Windows-CLAP.zip) | Windows 64-bit DAWs, CLAP |
+
+Each zip has an INSTALL.txt. Not sure which MPC zip you need? Install from the ECHOSCAPE Plugin Store, which works on every model.
+The Windows versions use your DAW's standard parameter controls (no custom screen).
 
 ## Demos
 
@@ -151,7 +160,6 @@ in, all synthesized for Drop Zone:
   Storm, Endless Lift, Metal Slam Drop, Chip Rush, plus Full Kit Drop, which uses all nine slots.
 
 All sounds are synthesized in the plugin, except the WAVs you load. Drop Zone ships no vocals: you load your own shouts.
-
 
 ## How the timeline works
 
